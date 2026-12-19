@@ -31,28 +31,13 @@ runs:
       env:
         MOD_DIR: ${{ inputs.path }}
         BUNDLE: ${{ inputs.bundle-name }}
-      run: |
-        set -euo pipefail
-        test -d "$MOD_DIR" || { echo "::error::'$MOD_DIR' is not a directory"; exit 1; }
-        cd "$MOD_DIR"
-        # Remove outputs from a previous run so they are never attested or re-hashed.
-        rm -f SHA256SUMS provenance.json "$BUNDLE"
-        # Relative paths, sorted, NUL-safe. Provenance files are excluded by name,
-        # and the manifest is written outside the folder first so `find` can never
-        # see a partially written SHA256SUMS and list it in itself.
-        find . -type f \
-            ! -name SHA256SUMS ! -name provenance.json ! -name "$BUNDLE" \
-            -print0 | sed -z 's#^\./##' | sort -z | xargs -0 sha256sum > "$RUNNER_TEMP/SHA256SUMS"
-        mv "$RUNNER_TEMP/SHA256SUMS" SHA256SUMS
-        COUNT=$(wc -l < SHA256SUMS)
-        if [ "$COUNT" -eq 0 ]; then echo "::error::no files found in $MOD_DIR"; exit 1; fi
-        echo "count=$COUNT" >> "$GITHUB_OUTPUT"
-        echo "Manifest covers $COUNT files:"; cat SHA256SUMS
+        SCRIPT: ${{ github.action_path }}/scripts/checksums.py
+      run: python3 "$SCRIPT" write "$MOD_DIR" "$BUNDLE"
     - name: Attest build provenance
       id: attest
       uses: actions/attest@v4
       with:
-        subject-path: ${{ inputs.path }}/SHA256SUMS
+        subject-path: ${{ inputs.path }}/provenance.sha256
  
     - name: Embed bundle and provenance pointer
       shell: bash
@@ -76,7 +61,7 @@ runs:
           "attestation_url": "${ATTESTATION_URL}",
           "attested_by_action": "${ACTION_REPO}@${ACTION_REF}",
           "bundle_file": "${BUNDLE}",
-          "checksums_file": "SHA256SUMS"
+          "checksums_file": "provenance.sha256"
         }
         EOF
         echo "### Mod provenance embedded" >> "$GITHUB_STEP_SUMMARY"
@@ -91,14 +76,13 @@ runs:
         GH_TOKEN: ${{ github.token }}
         MOD_DIR: ${{ inputs.path }}
         BUNDLE: ${{ inputs.bundle-name }}
+        SCRIPT: ${{ github.action_path }}/scripts/checksums.py
       run: |
         set -euo pipefail
-        cd "$MOD_DIR"
-        gh attestation verify SHA256SUMS \
-          --bundle "$BUNDLE" \
+        gh attestation verify "$MOD_DIR/provenance.sha256" \
+          --bundle "$MOD_DIR/$BUNDLE" \
           --repo "$GITHUB_REPOSITORY" \
           --predicate-type https://slsa.dev/provenance/v1 \
           --deny-self-hosted-runners >/dev/null
-        sha256sum --check --strict --quiet SHA256SUMS
-        echo "Manifest verified against $BUNDLE; $(wc -l < SHA256SUMS) files match the manifest"
+        python3 "$SCRIPT" check --complete --bundle-name "$BUNDLE" "$MOD_DIR"
  
